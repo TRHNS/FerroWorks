@@ -1,0 +1,70 @@
+name: Build
+
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      # The repository may hold the whole project as one archive.
+      - name: Unpack project archive
+        run: |
+          shopt -s nullglob dotglob
+          zips=(FerroWorks*.zip)
+          if [ ${#zips[@]} -gt 0 ]; then
+            newest=$(printf '%s\n' "${zips[@]}" | sort -V | tail -1)
+            echo "Using $newest"
+            rm -rf src
+            unzip -q -o "$newest" -d unpacked
+            cp -r unpacked/FerroWorks/* .
+          fi
+
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.2.1'
+
+      - name: Build
+        run: |
+          set -o pipefail
+          gradle build --stacktrace 2>&1 | tee build-log.txt
+
+      - name: Upload mod jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: FerroWorks-jar
+          path: build/libs/*.jar
+
+      # Starts a real server for a few minutes to catch loading errors.
+      - name: Server start test
+        run: |
+          mkdir -p run
+          echo "eula=true" > run/eula.txt
+          (timeout 420 gradle runServer > server-log.txt 2>&1 < /dev/null) || true
+          if grep -q 'Done (' server-log.txt; then
+            echo "Server started" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Server did NOT start, see logs" >> "$GITHUB_STEP_SUMMARY"
+            tail -150 server-log.txt
+            exit 1
+          fi
+          if grep -nE "Couldn't parse|Parsing error|Failed to (load|parse)" server-log.txt; then
+            echo "Data errors found, see logs" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs
+          path: |
+            build-log.txt
+            server-log.txt
+            run/crash-reports/
+          if-no-files-found: ignore
